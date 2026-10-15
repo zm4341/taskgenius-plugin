@@ -34,6 +34,11 @@ import {
 } from "@/utils/file/note-tags";
 import { countTasks } from "@/utils/file/task-note";
 import { contextForLine } from "@/utils/task/context-link";
+import {
+	formatDateMetadata,
+	getStatusDateChanges,
+	removeDate,
+} from "@/utils/status-date-rules";
 import { t } from "@/translations/helper";
 
 /**
@@ -192,95 +197,24 @@ export class WriteAPI {
 					: willComplete
 						? "x"
 						: " ";
+			// The mark now on the line is the one its dates belong to; the index
+			// can be behind
+			let previousMark: string | undefined;
 			taskLine = taskLine.replace(
-				/(\s*[-*+]\s*\[)[^\]]*(\]\s*)/,
-				`$1${markToWrite}$2`,
+				/(\s*[-*+]\s*\[)([^\]]*)(\]\s*)/,
+				(_match, open: string, mark: string, close: string) => {
+					previousMark = mark;
+					return `${open}${markToWrite}${close}`;
+				},
 			);
-			// Handle date writing based on status changes
-			const previousMark = task.status || " ";
-			const isCompleting = willComplete && !task.completed;
-			const isAbandoning = markToWrite === "-" && previousMark !== "-";
-			const isStarting =
-				(markToWrite === ">" || markToWrite === "/") &&
-				(previousMark === " " || previousMark === "?");
-			// Check if stopping (leaving In Progress state)
-			const isStopping =
-				(previousMark === ">" || previousMark === "/") &&
-				markToWrite !== ">" &&
-				markToWrite !== "/";
 
-			// Add completion date if completing and not already present
-			if (isCompleting) {
-				const hasCompletionMeta = /(\[completion::|✅)/.test(taskLine);
-				if (!hasCompletionMeta) {
-					const completionDate = moment().format("YYYY-MM-DD");
-					const useDataviewFormat =
-						this.plugin.settings.preferMetadataFormat ===
-						"dataview";
-					const completionMeta = useDataviewFormat
-						? `[completion:: ${completionDate}]`
-						: `✅ ${completionDate}`;
-					taskLine = this.insertDateAtCorrectPosition(
-						taskLine,
-						completionMeta,
-						"completed",
-					);
-				}
-			}
-
-			// Add cancelled date if abandoning
-			if (
-				isAbandoning &&
-				this.plugin.settings.autoDateManager?.manageCancelledDate
-			) {
-				const hasCancelledMeta = /(\[cancelled::|❌)/.test(taskLine);
-				if (!hasCancelledMeta) {
-					const cancelledDate = moment().format("YYYY-MM-DD");
-					const useDataviewFormat =
-						this.plugin.settings.preferMetadataFormat ===
-						"dataview";
-					const cancelledMeta = useDataviewFormat
-						? `[cancelled:: ${cancelledDate}]`
-						: `❌ ${cancelledDate}`;
-					taskLine = this.insertDateAtCorrectPosition(
-						taskLine,
-						cancelledMeta,
-						"cancelled",
-					);
-				}
-			}
-
-			// Add start date if starting
-			if (
-				isStarting &&
-				this.plugin.settings.autoDateManager?.manageStartDate
-			) {
-				const hasStartMeta = /(\[start::|🛫|🚀)/.test(taskLine);
-				if (!hasStartMeta) {
-					const startDate = moment().format("YYYY-MM-DD");
-					const useDataviewFormat =
-						this.plugin.settings.preferMetadataFormat ===
-						"dataview";
-					const startMeta = useDataviewFormat
-						? `[start:: ${startDate}]`
-						: `🛫 ${startDate}`;
-					taskLine = this.insertDateAtCorrectPosition(
-						taskLine,
-						startMeta,
-						"start",
-					);
-				}
-			}
-
-			// Remove start date if stopping (leaving In Progress state)
-			if (
-				isStopping &&
-				this.plugin.settings.autoDateManager?.manageStartDate
-			) {
-				// Remove emoji format: 🛫 YYYY-MM-DD or 🚀 YYYY-MM-DD (use alternation instead of character class for emoji)
-				taskLine = taskLine.replace(/\s*(?:🛫|🚀)\s*\d{4}-\d{2}-\d{2}/g, "");
-				// Remove dataview format: [start:: YYYY-MM-DD]
-				taskLine = taskLine.replace(/\s*\[start::\s*\d{4}-\d{2}-\d{2}\]/g, "");
+			// The dates follow the status (rules in utils/status-date-rules)
+			if (previousMark !== undefined) {
+				taskLine = this.applyStatusDates(
+					taskLine,
+					previousMark,
+					markToWrite,
+				);
 			}
 
 			lines[task.line] = taskLine;
@@ -393,8 +327,10 @@ export class WriteAPI {
 			const updatedTask = { ...originalTask, ...args.updates };
 			let taskLine = lines[originalTask.line];
 
-			// Track previous status for date management
-			const previousStatus = originalTask.status || " ";
+			// Track previous status for date management; the mark on the line is the
+			// one its dates belong to, the index can be behind
+			const lineMark = taskLine.match(/\s*[-*+]\s*\[([^\]]*)\]/)?.[1];
+			const previousStatus = lineMark ?? (originalTask.status || " ");
 			let newStatus = previousStatus;
 
 			// Update checkbox status or status mark
@@ -414,98 +350,6 @@ export class WriteAPI {
 					/(\s*[-*+]\s*\[)[^\]]*(\]\s*)/,
 					`$1${statusMark}$2`,
 				);
-			}
-
-			// Handle date writing based on status changes
-			const configuredCompleted = (
-				this.plugin.settings.taskStatuses?.completed || "x"
-			).split("|")[0];
-			const isCompleting =
-				(newStatus === "x" || newStatus === configuredCompleted) &&
-				previousStatus !== "x" &&
-				previousStatus !== configuredCompleted;
-			const isAbandoning = newStatus === "-" && previousStatus !== "-";
-			const isStarting =
-				(newStatus === ">" || newStatus === "/") &&
-				(previousStatus === " " || previousStatus === "?");
-			// Check if stopping (leaving In Progress state)
-			const isStopping =
-				(previousStatus === ">" || previousStatus === "/") &&
-				newStatus !== ">" &&
-				newStatus !== "/";
-
-			// Add completion date if completing
-			if (isCompleting && !args.updates.metadata?.completedDate) {
-				const hasCompletionMeta = /(\[completion::|✅)/.test(taskLine);
-				if (!hasCompletionMeta) {
-					const completionDate = moment().format("YYYY-MM-DD");
-					const useDataviewFormat =
-						this.plugin.settings.preferMetadataFormat ===
-						"dataview";
-					const completionMeta = useDataviewFormat
-						? `[completion:: ${completionDate}]`
-						: `✅ ${completionDate}`;
-					taskLine = this.insertDateAtCorrectPosition(
-						taskLine,
-						completionMeta,
-						"completed",
-					);
-				}
-			}
-
-			// Add cancelled date if abandoning
-			if (
-				isAbandoning &&
-				this.plugin.settings.autoDateManager?.manageCancelledDate
-			) {
-				const hasCancelledMeta = /(\[cancelled::|❌)/.test(taskLine);
-				if (!hasCancelledMeta) {
-					const cancelledDate = moment().format("YYYY-MM-DD");
-					const useDataviewFormat =
-						this.plugin.settings.preferMetadataFormat ===
-						"dataview";
-					const cancelledMeta = useDataviewFormat
-						? `[cancelled:: ${cancelledDate}]`
-						: `❌ ${cancelledDate}`;
-					taskLine = this.insertDateAtCorrectPosition(
-						taskLine,
-						cancelledMeta,
-						"cancelled",
-					);
-				}
-			}
-
-			// Add start date if starting
-			if (
-				isStarting &&
-				this.plugin.settings.autoDateManager?.manageStartDate
-			) {
-				const hasStartMeta = /(\[start::|🛫|🚀)/.test(taskLine);
-				if (!hasStartMeta) {
-					const startDate = moment().format("YYYY-MM-DD");
-					const useDataviewFormat =
-						this.plugin.settings.preferMetadataFormat ===
-						"dataview";
-					const startMeta = useDataviewFormat
-						? `[start:: ${startDate}]`
-						: `🛫 ${startDate}`;
-					taskLine = this.insertDateAtCorrectPosition(
-						taskLine,
-						startMeta,
-						"start",
-					);
-				}
-			}
-
-			// Remove start date if stopping (leaving In Progress state)
-			if (
-				isStopping &&
-				this.plugin.settings.autoDateManager?.manageStartDate
-			) {
-				// Remove emoji format: 🛫 YYYY-MM-DD or 🚀 YYYY-MM-DD (use alternation instead of character class for emoji)
-				taskLine = taskLine.replace(/\s*(?:🛫|🚀)\s*\d{4}-\d{2}-\d{2}/g, "");
-				// Remove dataview format: [start:: YYYY-MM-DD]
-				taskLine = taskLine.replace(/\s*\[start::\s*\d{4}-\d{2}-\d{2}\]/g, "");
 			}
 
 			// Update content if changed (but prevent clearing content)
@@ -800,6 +644,18 @@ export class WriteAPI {
 						}
 					}
 				}
+			}
+
+			// The dates follow the status (rules in utils/status-date-rules). Last, so
+			// that rewriting the content or the metadata above cannot undo them.
+			if (lineMark !== undefined && newStatus !== previousStatus) {
+				taskLine = this.applyStatusDates(
+					taskLine,
+					previousStatus,
+					newStatus,
+					// A completed date passed along is already written with the metadata
+					{ skipCompletedDate: !!args.updates.metadata?.completedDate },
+				);
 			}
 
 			lines[originalTask.line] = taskLine;
@@ -2727,6 +2583,49 @@ export class WriteAPI {
 	 */
 	isCanvasTask(task: Task): boolean {
 		return CanvasTaskUpdater.isCanvasTask(task);
+	}
+
+	/**
+	 * Gives the task line the dates its new status calls for and takes the
+	 * others off, by the rules in utils/status-date-rules. Nothing happens when
+	 * the old and the new mark are in the same category.
+	 */
+	private applyStatusDates(
+		taskLine: string,
+		oldMark: string,
+		newMark: string,
+		options: { skipCompletedDate?: boolean } = {},
+	): string {
+		const settings = this.plugin.settings;
+		const dateSettings = settings.autoDateManager;
+		const changes = getStatusDateChanges({
+			oldMark,
+			newMark,
+			taskStatuses: settings.taskStatuses,
+			autoDateManager: dateSettings,
+			lineText: taskLine,
+		});
+		const formats = {
+			completed: dateSettings?.completedDateFormat,
+			start: dateSettings?.startDateFormat,
+			cancelled: dateSettings?.cancelledDateFormat,
+		};
+		const useDataviewFormat = settings.preferMetadataFormat === "dataview";
+
+		let line = taskLine;
+		for (const kind of changes.remove) {
+			line = removeDate(line, kind, dateSettings);
+		}
+		for (const kind of changes.add) {
+			if (kind === "completed" && options.skipCompletedDate) continue;
+			const date = moment().format(formats[kind] || "YYYY-MM-DD");
+			line = this.insertDateAtCorrectPosition(
+				line,
+				formatDateMetadata(kind, date, dateSettings, useDataviewFormat),
+				kind,
+			);
+		}
+		return line;
 	}
 
 	/**

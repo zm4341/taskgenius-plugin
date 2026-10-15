@@ -7,6 +7,11 @@ import {
 } from "@codemirror/state";
 import TaskProgressBarPlugin from "../../index";
 import { taskStatusChangeAnnotation } from "../task-operations/status-switcher";
+import {
+	findDateRanges,
+	getStatusCategory,
+	getStatusDateChanges,
+} from "../../utils/status-date-rules";
 
 /**
  * Creates an editor extension that automatically manages dates based on task status changes
@@ -333,99 +338,38 @@ function determineDateOperations(
 	plugin: TaskProgressBarPlugin,
 	lineText: string,
 ): DateOperation[] {
-	const operations: DateOperation[] = [];
 	const settings = plugin.settings.autoDateManager;
 
-	if (!settings) return operations;
+	if (!settings) return [];
 
-	const oldStatusType = getStatusType(oldStatus, plugin);
-	const newStatusType = getStatusType(newStatus, plugin);
+	// The rules (which dates go on and off for which status) live in
+	// utils/status-date-rules, shared with the views
+	const changes = getStatusDateChanges({
+		oldMark: oldStatus,
+		newMark: newStatus,
+		taskStatuses: plugin.settings.taskStatuses,
+		autoDateManager: settings,
+		lineText,
+	});
 
-	// If status types are the same, no date operations needed
-	if (oldStatusType === newStatusType) {
-		return operations;
-	}
+	const formats = {
+		completed: settings.completedDateFormat,
+		start: settings.startDateFormat,
+		cancelled: settings.cancelledDateFormat,
+	};
 
-	// Remove old status date if it exists and is managed
-	if (settings.manageCompletedDate && oldStatusType === "completed") {
-		operations.push({
-			type: "remove",
-			dateType: "completed",
-		});
-	}
-	if (settings.manageCancelledDate && oldStatusType === "abandoned") {
-		operations.push({
-			type: "remove",
-			dateType: "cancelled",
-		});
-	}
-	// Remove start date when changing from inProgress to another status
-	if (settings.manageStartDate && oldStatusType === "inProgress" && newStatusType !== "inProgress") {
-		operations.push({
-			type: "remove",
-			dateType: "start",
-		});
-	}
-
-	// Add new status date if it should be managed and doesn't already exist
-	if (settings.manageCompletedDate && newStatusType === "completed") {
-		operations.push({
-			type: "add",
-			dateType: "completed",
-			format: settings.completedDateFormat || "YYYY-MM-DD",
-		});
-	}
-	if (settings.manageStartDate && newStatusType === "inProgress") {
-		// Only add start date if it doesn't already exist
-		if (!hasExistingDate(lineText, "start", plugin)) {
-			operations.push({
+	return [
+		...changes.remove.map(
+			(dateType): DateOperation => ({ type: "remove", dateType }),
+		),
+		...changes.add.map(
+			(dateType): DateOperation => ({
 				type: "add",
-				dateType: "start",
-				format: settings.startDateFormat || "YYYY-MM-DD",
-			});
-		}
-	}
-	if (settings.manageCancelledDate && newStatusType === "abandoned") {
-		operations.push({
-			type: "add",
-			dateType: "cancelled",
-			format: settings.cancelledDateFormat || "YYYY-MM-DD",
-		});
-	}
-
-	return operations;
-}
-
-/**
- * Checks if a specific date type already exists in the line
- * @param lineText The task line text
- * @param dateType The type of date to check for
- * @param plugin The plugin instance
- * @returns True if the date already exists
- */
-function hasExistingDate(
-	lineText: string,
-	dateType: string,
-	plugin: TaskProgressBarPlugin,
-): boolean {
-	const useDataviewFormat =
-		plugin.settings.preferMetadataFormat === "dataview";
-
-	if (useDataviewFormat) {
-		const fieldName = dateType === "start" ? "start" : dateType;
-		const pattern = new RegExp(
-			`\\[${fieldName}::\\s*\\d{4}-\\d{2}-\\d{2}(?:\\s+\\d{2}:\\d{2}(?::\\d{2})?)?\\]`,
-		);
-		return pattern.test(lineText);
-	} else {
-		const dateMarker = getDateMarker(dateType, plugin);
-		const pattern = new RegExp(
-			`${escapeRegex(
-				dateMarker,
-			)}\\s*\\d{4}-\\d{2}-\\d{2}(?:\\s+\\d{2}:\\d{2}(?::\\d{2})?)?`,
-		);
-		return pattern.test(lineText);
-	}
+				dateType,
+				format: formats[dateType] || "YYYY-MM-DD",
+			}),
+		),
+	];
 }
 
 /**
@@ -435,25 +379,7 @@ function hasExistingDate(
  * @returns The status type
  */
 function getStatusType(status: string, plugin: TaskProgressBarPlugin): string {
-	const taskStatuses = plugin.settings.taskStatuses;
-
-	if (taskStatuses.completed.split("|").includes(status)) {
-		return "completed";
-	}
-	if (taskStatuses.inProgress.split("|").includes(status)) {
-		return "inProgress";
-	}
-	if (taskStatuses.abandoned.split("|").includes(status)) {
-		return "abandoned";
-	}
-	if (taskStatuses.planned.split("|").includes(status)) {
-		return "planned";
-	}
-	if (taskStatuses.notStarted.split("|").includes(status)) {
-		return "notStarted";
-	}
-
-	return "unknown";
+	return getStatusCategory(status, plugin.settings.taskStatuses);
 }
 
 /**
@@ -491,7 +417,9 @@ function applyDateOperations(
 		return tr;
 	}
 
-	let lineText = line.text;
+	// Every position below is in this text: the changes are all made on the
+	// same document, so one change must not move the next
+	const lineText = line.text;
 	const changes = [];
 
 	// Removed verbose logging
@@ -537,54 +465,13 @@ function applyDateOperations(
 				to: clampedPosition,
 				insert: dateText,
 			});
-
-			// Update lineText for subsequent operations
-			lineText =
-				lineText.slice(0, insertPosition) +
-				dateText +
-				lineText.slice(insertPosition);
 		} else if (operation.type === "remove") {
-			// Remove existing date
-			const useDataviewFormat =
-				plugin.settings.preferMetadataFormat === "dataview";
-			let datePattern: RegExp;
-
-			if (useDataviewFormat) {
-				// For dataview format: [completion::2024-01-01] or [cancelled::2024-01-01]
-				const fieldName =
-					operation.dateType === "completed"
-						? "completion"
-						: operation.dateType === "cancelled"
-							? "cancelled"
-							: "unknown";
-				datePattern = new RegExp(
-					`\\s*\\[${fieldName}::\\s*\\d{4}-\\d{2}-\\d{2}(?:\\s+\\d{2}:\\d{2}(?::\\d{2})?)?\\]`,
-					"g",
-				);
-			} else {
-				// For emoji format: ✅ 2024-01-01 or ❌ 2024-01-01
-				const dateMarker = getDateMarker(operation.dateType, plugin);
-				datePattern = new RegExp(
-					`\\s*${escapeRegex(
-						dateMarker,
-					)}\\s*\\d{4}-\\d{2}-\\d{2}(?:\\s+\\d{2}:\\d{2}(?::\\d{2})?)?`,
-					"g",
-				);
-			}
-
-			// Find all matches and remove them (there might be multiple instances)
-			// Work with the full lineText
-			let match;
-			const matchesToRemove = [];
-			datePattern.lastIndex = 0; // Reset regex state
-
-			while ((match = datePattern.exec(lineText)) !== null) {
-				matchesToRemove.push({
-					start: match.index,
-					end: match.index + match[0].length,
-					text: match[0],
-				});
-			}
+			// Remove every copy of the date, in the form the rules know it by
+			const matchesToRemove = findDateRanges(
+				lineText,
+				operation.dateType,
+				plugin.settings.autoDateManager,
+			);
 
 			// Process matches in reverse order to maintain correct positions
 			for (let i = matchesToRemove.length - 1; i >= 0; i--) {
@@ -607,11 +494,6 @@ function applyDateOperations(
 					to: safeTo,
 					insert: "",
 				});
-
-				// Update lineText for subsequent operations
-				lineText =
-					lineText.slice(0, matchToRemove.start) +
-					lineText.slice(matchToRemove.end);
 			}
 		}
 	}
