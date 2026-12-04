@@ -527,6 +527,13 @@ export class TableView extends Component {
 				this.displayedRows.length
 			);
 		} else {
+			if (
+				this.virtualScroll &&
+				this.virtualScroll.getScrollStats().totalRows > 0
+			) {
+				this.virtualScroll.reset();
+				this.lastViewport = null;
+			}
 			// Render all rows normally
 			this.renderer.renderTable(this.displayedRows, this.selectedRows);
 		}

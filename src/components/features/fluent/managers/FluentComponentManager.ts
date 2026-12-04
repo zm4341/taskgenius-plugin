@@ -492,16 +492,6 @@ export class FluentComponentManager extends Component {
 				.forEach((el) => el.remove());
 		}
 
-		// Hide all components first
-		console.log("[FluentComponent] Hiding all components");
-		this.hideAllComponents();
-
-		// Clear custom buttons from TopNavigation before switching views
-		// They will be re-registered by the new view if needed
-		if (this.topNavigation) {
-			this.topNavigation.clearCustomButtons();
-		}
-
 		// Check if current view supports multiple view modes and we're in a non-list mode
 		const viewModes = this.getAvailableModesForView(viewId, project);
 
@@ -570,7 +560,7 @@ export class FluentComponentManager extends Component {
 
 			// Check if it's a special view managed by ViewComponentManager
 			if (this.viewComponentManager.isSpecialView(viewId)) {
-				targetComponent = this.viewComponentManager.showComponent(
+				targetComponent = this.viewComponentManager.getOrCreateComponent(
 					viewId
 				) as ManagedViewComponent | null;
 			} else if (
@@ -636,11 +626,33 @@ export class FluentComponentManager extends Component {
 		);
 
 		if (targetComponent) {
+			const isSameComponent =
+				this.currentVisibleComponent === targetComponent;
+
+			// Only hide the previous component when actually switching to a different view.
+			// Toggling display: none -> show on the same view (e.g. when switching projects)
+			// tears down and recreates compositor layers in Chromium and causes visual ghosting.
+			if (!isSameComponent) {
+				this.hideAllComponents();
+			} else if (this.topNavigation) {
+				this.topNavigation.hideCycleSelector();
+			}
+
+			// Clear custom buttons from TopNavigation before re-registering for the active view
+			if (this.topNavigation) {
+				this.topNavigation.clearCustomButtons();
+			}
+
 			console.log(
 				`[FluentComponent] Activating component for view ${viewId}:`,
 				targetComponent.constructor.name
 			);
-			targetComponent.containerEl.show();
+			if (
+				!isSameComponent ||
+				targetComponent.containerEl.style.display === "none"
+			) {
+				targetComponent.containerEl.show();
+			}
 			this.currentVisibleComponent = targetComponent;
 
 			// Set TopNavigation reference for ContentComponent to enable custom buttons
@@ -703,10 +715,9 @@ export class FluentComponentManager extends Component {
 					);
 					targetComponent.setTasks(filteredTasksLocal, tasks);
 				}
-			}
-
-			// Handle updateTasks method for table view adapter
-			if (typeof targetComponent.updateTasks === "function") {
+			// Handle updateTasks method only for components without setTasks
+			// (TableViewAdapter and CalendarComponent implement both and alias setTasks -> updateTasks)
+			} else if (typeof targetComponent.updateTasks === "function") {
 				const filterOptions: any = { includeArchived: showsArchived };
 				if (
 					currentFilterState &&
@@ -734,6 +745,10 @@ export class FluentComponentManager extends Component {
 				targetComponent.refreshReviewSettings();
 			}
 		} else {
+			this.hideAllComponents();
+			if (this.topNavigation) {
+				this.topNavigation.clearCustomButtons();
+			}
 			console.warn(
 				`[FluentComponent] No target component found for viewId: ${viewId}`
 			);
@@ -754,8 +769,27 @@ export class FluentComponentManager extends Component {
 			viewMode
 		);
 
-		// Hide current component
-		this.hideAllComponents();
+		// Resolve target component first so switching projects within the same mode
+		// does not hide and immediately re-show the same container
+		let nextComponent: ManagedViewComponent | null = null;
+		switch (viewMode) {
+			case "list":
+			case "tree":
+				nextComponent = this.contentComponent;
+				break;
+			case "kanban":
+				nextComponent = this.kanbanComponent;
+				break;
+			case "calendar":
+				nextComponent = this.calendarComponent;
+				break;
+		}
+
+		const isSameComponent =
+			!!nextComponent && this.currentVisibleComponent === nextComponent;
+		if (!isSameComponent) {
+			this.hideAllComponents();
+		}
 
 		// Clear custom buttons before switching view modes
 		if (this.topNavigation) {
@@ -771,7 +805,12 @@ export class FluentComponentManager extends Component {
 				// Use ContentComponent for list and tree views
 				if (!this.contentComponent) return;
 
-				this.contentComponent.containerEl.show();
+				if (
+					!isSameComponent ||
+					this.contentComponent.containerEl.style.display === "none"
+				) {
+					this.contentComponent.containerEl.show();
+				}
 
 				// Set TopNavigation reference to enable custom buttons
 				if (this.topNavigation) {
@@ -793,7 +832,12 @@ export class FluentComponentManager extends Component {
 				// Use KanbanComponent
 				if (!this.kanbanComponent) return;
 
-				this.kanbanComponent.containerEl.show();
+				if (
+					!isSameComponent ||
+					this.kanbanComponent.containerEl.style.display === "none"
+				) {
+					this.kanbanComponent.containerEl.show();
+				}
 
 				// Show cycle selector in TopNavigation for kanban view
 				if (this.topNavigation) {
@@ -842,7 +886,12 @@ export class FluentComponentManager extends Component {
 				}
 
 				console.log("[FluentComponent] Showing calendar component");
-				this.calendarComponent.containerEl.show();
+				if (
+					!isSameComponent ||
+					this.calendarComponent.containerEl.style.display === "none"
+				) {
+					this.calendarComponent.containerEl.show();
+				}
 
 				console.log(
 					"[FluentComponent] Setting",

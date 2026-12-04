@@ -882,3 +882,28 @@ body.theme-dark.enable-transparent-theme {
 		--background-secondary-alt: transparent;
 	}
 }
+
+/* ==================== 彻底关闭 backdrop-filter（无模糊预设 / macOS 原生半透明窗口） ==================== */
+/* 1. 选择「无 (0px)」时仅设 --tg-blur-px: 0px 仍会生成 backdrop-filter: blur(0px)，
+      Chromium 依然会为其建立独立的 backdrop 合成通道；必须显式设为 none。
+   2. macOS 开启 Obsidian 原生半透明窗口 (body.mod-macos.is-translucent) 时，
+      窗口底层已有系统级 NSVisualEffectView 模糊，再在视图内叠加 CSS backdrop-filter
+      会在 Electron 43 / Chromium 150 下导致切换项目、列表/表格缩高时出现旧帧残影。 */
+body.enable-transparent-theme.tg-blur-none,
+body.mod-macos.is-translucent.enable-transparent-theme {
+	.workspace-leaf .workspace-leaf-content:has(.task-genius-view),
+	.workspace-leaf .workspace-leaf-content:has(.task-genius-fluent-view),
+	.workspace-leaf .workspace-leaf-content:has(.task-genius-container),
+	.workspace-leaf .workspace-leaf-content[data-type="task-genius-view"],
+	.workspace-leaf .workspace-leaf-content[data-type="task-genius-fluent-view"],
+	.workspace-leaf .workspace-leaf-content[data-type="fluent-task-genius-view"],
+	.workspace-leaf .workspace-leaf-content[data-type^="tg-timeline-sidebar-view"] {
+		&,
+		*,
+		*::before,
+		*::after {
+			backdrop-filter: none !important;
+			-webkit-backdrop-filter: none !important;
+		}
+	}
+}

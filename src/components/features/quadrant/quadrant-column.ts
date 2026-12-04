@@ -30,6 +30,7 @@ export class QuadrantColumnComponent extends Component {
 	private isLoadingMore: boolean = false;
 	private hasMoreTasks: boolean = true;
 	private renderedTasks: Task[] = [];
+	private renderVersion: number = 0;
 
 	private params: {
 		onTaskStatusUpdate?: (
@@ -106,6 +107,7 @@ export class QuadrantColumnComponent extends Component {
 	}
 
 	override onunload() {
+		this.renderVersion++;
 		this.cleanup();
 		if (this.intersectionObserver) {
 			this.intersectionObserver.disconnect();
@@ -324,6 +326,8 @@ export class QuadrantColumnComponent extends Component {
 		if (this.isContentLoaded) return;
 
 		this.isContentLoaded = true;
+		const version = ++this.renderVersion;
+		this.isLoadingMore = false;
 
 		// Remove loading indicator if it exists
 		if (this.loadingEl) {
@@ -336,14 +340,16 @@ export class QuadrantColumnComponent extends Component {
 		this.renderedTasks = [];
 
 		// Load first page of tasks
-		await this.loadMoreTasks();
+		await this.loadMoreTasks(version);
+
+		if (version !== this.renderVersion) return;
 
 		// Setup scroll observer after initial load
 		this.observeLoadMoreElement();
 	}
 
-	private async loadMoreTasks() {
-		if (this.isLoadingMore) {
+	private async loadMoreTasks(expectedVersion: number = this.renderVersion) {
+		if (this.isLoadingMore || expectedVersion !== this.renderVersion) {
 			return;
 		}
 
@@ -371,11 +377,17 @@ export class QuadrantColumnComponent extends Component {
 				return;
 			}
 
+			// Render the new batch of tasks
+			const completed = await this.renderTaskBatch(
+				tasksToLoad,
+				expectedVersion
+			);
+			if (!completed || expectedVersion !== this.renderVersion) {
+				return;
+			}
+
 			// Add tasks to rendered list
 			this.renderedTasks.push(...tasksToLoad);
-
-			// Render the new batch of tasks
-			await this.renderTaskBatch(tasksToLoad);
 
 			// Update pagination
 			this.currentPage++;
@@ -391,7 +403,9 @@ export class QuadrantColumnComponent extends Component {
 		} catch (error) {
 			console.error("Error loading more tasks:", error);
 		} finally {
-			this.isLoadingMore = false;
+			if (expectedVersion === this.renderVersion) {
+				this.isLoadingMore = false;
+			}
 		}
 	}
 
@@ -453,7 +467,10 @@ export class QuadrantColumnComponent extends Component {
 				}
 			}
 		} else {
-			// Handle empty state - force re-render to clear old tasks
+			// Handle empty state - cancel any in-flight batch and clear old tasks
+			this.renderVersion++;
+			this.isLoadingMore = false;
+			this.hideLoadMoreIndicator();
 			if (this.isContentLoaded) {
 				this.cleanup();
 				this.contentEl.empty();
@@ -717,6 +734,10 @@ export class QuadrantColumnComponent extends Component {
 	private async renderTasks() {
 		if (!this.contentEl) return;
 
+		// Invalidate any in-flight async render batch before clearing DOM
+		const version = ++this.renderVersion;
+		this.isLoadingMore = false;
+
 		// Clean up existing components
 		this.cleanup();
 
@@ -728,7 +749,9 @@ export class QuadrantColumnComponent extends Component {
 		this.renderedTasks = [];
 		this.hasMoreTasks = this.tasks.length > this.pageSize;
 
-		await this.loadMoreTasks();
+		await this.loadMoreTasks(version);
+
+		if (version !== this.renderVersion) return;
 
 		// Show empty state if no tasks
 		if (this.tasks.length === 0) {
@@ -736,14 +759,27 @@ export class QuadrantColumnComponent extends Component {
 		}
 	}
 
-	private async renderTaskBatch(tasks: Task[]) {
-		if (!tasks.length) return;
+	private async renderTaskBatch(
+		tasks: Task[],
+		expectedVersion: number = this.renderVersion
+	): Promise<boolean> {
+		if (!tasks.length) return true;
+		if (expectedVersion !== this.renderVersion) return false;
 
 		const fragment = document.createDocumentFragment();
+		const batchCards: QuadrantCardComponent[] = [];
 
 		// Render tasks in smaller sub-batches to prevent UI blocking
 		const subBatchSize = 5;
 		for (let i = 0; i < tasks.length; i += subBatchSize) {
+			if (expectedVersion !== this.renderVersion) {
+				batchCards.forEach((card) => {
+					this.removeChild(card);
+					card.onunload();
+				});
+				return false;
+			}
+
 			const subBatch = tasks.slice(i, i + subBatchSize);
 
 			subBatch.forEach((task) => {
@@ -775,7 +811,7 @@ export class QuadrantColumnComponent extends Component {
 				);
 
 				this.addChild(card);
-				this.cardComponents.push(card);
+				batchCards.push(card);
 				fragment.appendChild(cardEl);
 			});
 
@@ -785,12 +821,25 @@ export class QuadrantColumnComponent extends Component {
 			}
 		}
 
+		if (expectedVersion !== this.renderVersion) {
+			batchCards.forEach((card) => {
+				this.removeChild(card);
+				card.onunload();
+			});
+			return false;
+		}
+
+		this.cardComponents.push(...batchCards);
 		this.contentEl.appendChild(fragment);
 
 		// Force a scroll check after rendering
 		setTimeout(() => {
-			this.checkScrollPosition();
+			if (expectedVersion === this.renderVersion) {
+				this.checkScrollPosition();
+			}
 		}, 100);
+
+		return true;
 	}
 
 	private checkScrollPosition() {
